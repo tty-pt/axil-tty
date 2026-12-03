@@ -18,12 +18,35 @@ function getExport(exports, names) {
 
 export function createAxilTtyBridge(root, getWasm) {
 	let term = null;
+	let attachedEl = null;
 	let fit = null;
 	let busUnsub = null;
 	let will_echo = true;
 	let line_buf = "";
 	const LINE_MAX = 1024;
 	let resizeRaf = 0;
+	let resizeObs = null;
+	let scrollbackBuf = [];
+	let scrollbackBytes = 0;
+	const SCROLLBACK_MAX_CHUNKS = 256;
+	const SCROLLBACK_MAX_BYTES = 32768;
+
+	function recordScrollback(chunk) {
+		if (!chunk || typeof chunk !== 'string') return;
+		scrollbackBuf.push(chunk);
+		scrollbackBytes += chunk.length;
+		while (scrollbackBuf.length > SCROLLBACK_MAX_CHUNKS || scrollbackBytes > SCROLLBACK_MAX_BYTES) {
+			const dropped = scrollbackBuf.shift();
+			if (dropped) scrollbackBytes -= dropped.length;
+		}
+	}
+
+	function replayScrollback() {
+		if (!term || scrollbackBuf.length === 0) return;
+		for (const chunk of scrollbackBuf) {
+			try { term.write(chunk); } catch (_) {}
+		}
+	}
 
 	function attachTerm(termEl, TerminalClass) {
 		if (term) return;
@@ -48,7 +71,7 @@ export function createAxilTtyBridge(root, getWasm) {
 		}
 
 		function sendOut(text) {
-			const wasm = getWasm();
+			const wasm = getWasm ? getWasm() : null;
 			const fn = getExport(wasm, ['wasm_term_on_input']);
 			const malloc = getExport(wasm, ['malloc']);
 			const free = getExport(wasm, ['free']);
@@ -61,6 +84,10 @@ export function createAxilTtyBridge(root, getWasm) {
 					fn(ptr, bytes.length);
 				}
 				free(ptr);
+			} else if (typeof window !== 'undefined' && typeof window.__stele_post_to_worker === 'function') {
+				window.__stele_post_to_worker({ type: 'stele:tty_input', data: text });
+			} else if (typeof window !== 'undefined' && typeof window.__stele_tty_input === 'function') {
+				window.__stele_tty_input(text);
 			} else if (window.__axil_ws && window.__axil_ws.send) {
 				window.__axil_ws.send(text);
 			}
@@ -77,21 +104,42 @@ export function createAxilTtyBridge(root, getWasm) {
 			}
 		}
 
+		delete termEl.__attaching;
+		delete termEl.__attached;
 		term.open(termEl);
-		if (fit) {
+		attachedEl = termEl;
+		replayScrollback();
+		if (fit && typeof requestAnimationFrame === 'function') {
 			requestAnimationFrame(() => {
 				try { fit.fit(); } catch (_) {}
 			});
 		}
 
-		window.addEventListener('resize', () => {
-			if (resizeRaf) cancelAnimationFrame(resizeRaf);
-			resizeRaf = requestAnimationFrame(() => {
-				if (fit) {
-					try { fit.fit(); } catch (_) {}
-				}
-			});
-		});
+		function scheduleFit() {
+			if (resizeRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeRaf);
+			if (typeof requestAnimationFrame === 'function') {
+				resizeRaf = requestAnimationFrame(() => {
+					resizeRaf = 0;
+					if (fit) {
+						try { fit.fit(); } catch (_) {}
+					}
+				});
+			}
+		}
+
+		if (typeof window !== 'undefined' && window.addEventListener) {
+			window.addEventListener('resize', scheduleFit);
+		}
+
+		if (typeof ResizeObserver !== 'undefined') {
+			try {
+				resizeObs = new ResizeObserver(() => scheduleFit());
+				resizeObs.observe(termEl);
+				if (termEl.parentElement) resizeObs.observe(termEl.parentElement);
+			} catch (_) {
+				resizeObs = null;
+			}
+		}
 
 		term.onResize(() => sendNaws());
 
@@ -161,17 +209,71 @@ export function createAxilTtyBridge(root, getWasm) {
 
 				// Clean ANSI or text stream
 				const decoded = new TextDecoder().decode(bytes);
+				recordScrollback(decoded);
 				term.write(decoded);
 			});
 		}
 	}
 
+	function destroyInternal(preserveHistory = false) {
+		if (resizeObs) {
+			try { resizeObs.disconnect(); } catch (_) {}
+			resizeObs = null;
+		}
+		if (resizeRaf) {
+			cancelAnimationFrame(resizeRaf);
+			resizeRaf = 0;
+		}
+		if (busUnsub) {
+			busUnsub();
+			busUnsub = null;
+		}
+		if (term) {
+			try { term.dispose(); } catch (_) {}
+			term = null;
+		}
+		if (attachedEl) {
+			delete attachedEl.__attaching;
+			delete attachedEl.__attached;
+			attachedEl = null;
+		}
+		fit = null;
+		line_buf = "";
+		if (!preserveHistory) {
+			scrollbackBuf = [];
+			scrollbackBytes = 0;
+		}
+		will_echo = true;
+	}
+
 	return {
 		mount() {
-			if (term) return;
-			const termEl = (root && root.querySelector('[data-bud-terminal]')) || document.querySelector('[data-bud-terminal]');
-			if (!termEl || termEl.__attached) return;
-			termEl.__attached = true;
+			const termEl = (root && root.matches && root.matches('[data-bud-terminal]'))
+				? root
+				: ((root && root.querySelector && root.querySelector('[data-bud-terminal]')) ||
+				   (typeof document !== 'undefined' && document.querySelector && document.querySelector('[data-bud-terminal]')));
+			if (!termEl) {
+				if (term && term.element && (!document.contains || !document.contains(term.element))) {
+					destroyInternal(true);
+				}
+				return;
+			}
+
+			if (term) {
+				const isSameHost = (attachedEl === termEl) ||
+					(term.element === termEl) ||
+					(term.element && (termEl === term.element || (termEl.contains && termEl.contains(term.element))));
+				if (isSameHost && (!document.contains || document.contains(termEl))) {
+					return;
+				}
+				destroyInternal(true);
+			}
+
+			if (termEl.__attaching && (!document.contains || document.contains(termEl))) {
+				return;
+			}
+			termEl.__attaching = true;
+			attachedEl = termEl;
 
 			function loadScript(src, fallbackSrc, cb) {
 				const s = document.createElement('script');
@@ -205,6 +307,11 @@ export function createAxilTtyBridge(root, getWasm) {
 			let fitDone = !!(window.FitAddon && (window.FitAddon.FitAddon || window.FitAddon));
 
 			function onScriptsReady() {
+				delete termEl.__attaching;
+				delete termEl.__attached;
+				if (attachedEl !== termEl || (document.contains && !document.contains(termEl))) {
+					return;
+				}
 				if (xtermDone && fitDone && window.Terminal) {
 					attachTerm(termEl, window.Terminal);
 				}
@@ -229,40 +336,89 @@ export function createAxilTtyBridge(root, getWasm) {
 			}
 		},
 		makeImports() {
+			const globalScope = typeof window !== 'undefined' ? window : globalThis;
 			return {
 				term_write(str_ptr, str_len) {
-					if (!term) return;
-					const exports = getWasm();
+					const exports = getWasm ? getWasm() : null;
 					if (!exports || !exports.memory) return;
 					const text = readWasmStr(exports.memory, str_ptr, str_len);
-					term.write(text);
+					if (typeof document === 'undefined' && typeof globalScope.__stele_worker_post === 'function') {
+						globalScope.__stele_worker_post({ type: 'stele:tty_write', text });
+						return;
+					}
+					recordScrollback(text);
+					if (term) {
+						term.write(text);
+					}
 				}
 			};
+		},
+		writeText(text) {
+			recordScrollback(text);
+			if (term) {
+				term.write(text);
+			}
 		},
 		makeTtyImports() {
 			return this.makeImports();
 		},
 		destroy() {
-			if (resizeRaf) {
-				cancelAnimationFrame(resizeRaf);
-				resizeRaf = 0;
-			}
-			if (busUnsub) {
-				busUnsub();
-				busUnsub = null;
-			}
-			if (term) {
-				try { term.dispose(); } catch (_) {}
-				term = null;
-			}
-			fit = null;
+			destroyInternal(false);
 		}
 	};
 }
 
+const _ttyGlobal = typeof window !== 'undefined' ? window : globalThis;
+_ttyGlobal.__wasm_capability_registry = _ttyGlobal.__wasm_capability_registry || {};
+const _ttyFactory = (root, getWasm) => {
+	const inst = createAxilTtyBridge(root, getWasm);
+	if (typeof window !== 'undefined') {
+		window.__axil_tty_bridge = inst;
+	}
+	return inst;
+};
+_ttyGlobal.__wasm_capability_registry.tty = _ttyFactory;
+_ttyGlobal.__wasm_capability_registry['axil-tty'] = _ttyFactory;
+if (typeof _ttyGlobal.registerWasmCapability === 'function') {
+	_ttyGlobal.registerWasmCapability('tty', _ttyFactory);
+	_ttyGlobal.registerWasmCapability('axil-tty', _ttyFactory);
+}
 if (typeof window !== 'undefined') {
-	window.__wasm_capability_registry = window.__wasm_capability_registry || {};
-	const ttyFactory = (root, getWasm) => createAxilTtyBridge(root, getWasm);
-	window.__wasm_capability_registry.tty = ttyFactory;
-	window.__wasm_capability_registry['axil-tty'] = ttyFactory;
+	const _regMain = typeof window.registerSteleMainHandler === 'function'
+		? window.registerSteleMainHandler
+		: (type, fn) => {
+			window.__stele_main_handlers = window.__stele_main_handlers || {};
+			window.__stele_main_handlers[type] = fn;
+		};
+	_regMain('stele:tty_write', (msg) => { window.__axil_tty_bridge?.writeText?.(msg.text); });
+} else {
+	const _regWorker = typeof _ttyGlobal.registerSteleWorkerHandler === 'function'
+		? _ttyGlobal.registerSteleWorkerHandler
+		: (type, fn) => {
+			_ttyGlobal.__stele_worker_handlers = _ttyGlobal.__stele_worker_handlers || {};
+			_ttyGlobal.__stele_worker_handlers[type] = fn;
+		};
+	const _ttyEnc = new TextEncoder();
+	_regWorker('stele:tty_input', (msg, workerClient) => {
+		if (!workerClient?.slotInstances) return;
+		for (const comp of workerClient.slotInstances.values()) {
+			const fn = comp?.instance?.exports?.wasm_term_on_input || comp?.instance?.exports?.wasm_tty_on_input;
+			const malloc = comp?.instance?.exports?.malloc;
+			const free = comp?.instance?.exports?.free;
+			if (fn && malloc && comp.memory) {
+				const bytes = _ttyEnc.encode(msg.data || '');
+				const ptr = malloc(bytes.length);
+				if (ptr) {
+					new Uint8Array(comp.memory.buffer, ptr, bytes.length).set(bytes);
+					workerClient.beginTurn();
+					try {
+						fn(ptr, bytes.length);
+					} finally {
+						workerClient.flushTurn();
+					}
+					if (free) free(ptr);
+				}
+			}
+		}
+	});
 }

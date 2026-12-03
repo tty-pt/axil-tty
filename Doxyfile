@@ -1,2 +1,2 @@
 PROJECT_NAME           = "axil-tty"
-@INCLUDE = ../mk/Doxyfile
+@INCLUDE = ../libstele/mk/Doxyfile

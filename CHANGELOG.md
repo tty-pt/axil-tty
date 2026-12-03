@@ -1,3 +1,101 @@
+## [Unreleased]
+
+## [1.7.1] - 2026-12-02
+
+### Fixed
+- **macOS `CMSG_SPACE` / `CMSG_LEN` Visibility (`src/libaxil-tty.c`)**:
+  - Defined `_DARWIN_C_SOURCE 1` instead of `_XOPEN_SOURCE 700` on `__APPLE__` so BSD `cmsg` macros remain visible in `<sys/socket.h>` on Apple SDKs.
+
+## [1.7.0] - 2026-12-02
+
+### Added
+- **Jailed PTY Spawner Worker with `SCM_RIGHTS` & Policy Rails (`include/ttypt/axil-tty-privsep.h`, `src/tty-privsep-crypto.h`, `src/libaxil-tty.c`)**:
+  - Added privilege-separated PTY spawner worker (`tty_privsep_start_with_key()`, `tty_privsep_stop()`, `tty_privsep_request_shell()`, `tty_privsep_request_man()`, `tty_privsep_request_kill()`, `tty_privsep_policy_check_pw()`, `tty_privsep_validate_man_arg()`) passing allocated PTY master descriptors back over `SCM_RIGHTS` after verifying HMAC TTY tickets and login-shell policy rails (`5664ce8`).
+
+### Security
+- **Refuse Cross-UID Shell Spawn When Non-Root (`src/libaxil-tty.c`)**:
+  - Refused spawning login shells for a different UID when running without root privileges (`ac0f0f2`).
+
+## [1.6.7] - 2026-12-02
+
+### Fixed
+- **NPM Package Version Parity (`package.json`, `axil-tty.pc`)**:
+  - Synced root `package.json` version with release tag (`1.6.7`) alongside OpenBSD wildcard `@depend` packaging.
+
+## [1.6.6] - 2026-12-02
+
+### Changed
+- **OpenBSD Wildcard Dependency Packaging**:
+  - Repackaged with wildcard OpenBSD `@depend` specifications (`axil-*`, `libcorm-*`, `libxylem-*`, `libstele-*`) via `tty-pt/ci` so downstream OpenBSD packages resolve `libcorm 2.5.2+` and `axil 1.9.1+` cleanly without exact-version pin conflicts.
+
+## [1.6.5] - 2026-12-02
+
+### Fixed
+- **Windows `TELNET_CMD` Fallback (`src/libaxil-tty.c`)**:
+  - Defined `#ifndef TELNET_CMD` fallback over `axil_write()` (since `axil.h` guards `TELNET_CMD` under `#ifndef _WIN32`) and guarded `mux_wsz_get()` under `#ifndef _WIN32` for clean MinGW64 compilation.
+
+## [1.6.4] - 2026-12-02
+
+### Added
+- **Windows (`winget` + Scoop) Port (`src/libaxil-tty.c`, `Makefile`, `.github/workflows/ci.yml`)**:
+  - Guarded POSIX PTY/passwd headers and APIs (`<grp.h>`, `<pwd.h>`, `<pty.h>`, `<termios.h>`, `<sys/ioctl.h>`, `<sys/wait.h>`, `posix_openpt`, `fork`, `waitpid`, `kill`) under `#ifndef _WIN32` with a `struct winsize` fallback so telnet negotiation (`axil_tty_attach`, `axil_tty_input`, NAWS) and browser terminal asset routes build and run cleanly on MinGW64 while PTY spawning fails closed with `ENOSYS`.
+  - Added `LDLIBS-libaxil-tty-Windows := -lstele -lws2_32`, `LDFLAGS-libaxil-tty-Windows := -Wl,--export-all-symbols`, and enabled `winget` in CI (`9/9` platforms).
+
+## [1.6.3] - 2026-12-02
+
+### Fixed
+- **iOS SDK Build Compatibility (`src/libaxil-tty.c`)**:
+  - Guarded `<arpa/telnet.h>` via `__has_include` with RFC 854/855/1073 byte fallbacks (`IAC`, `DONT`, `DO`, `WONT`, `WILL`, `SB`, `SE`, `TELOPT_ECHO`, `TELOPT_SGA`, `TELOPT_NAWS`), guarded `<util.h>` and `setgroups`/`initgroups` on `TARGET_OS_IPHONE`, and returned `-1` (`ENOSYS`) from `command_pty()` on iOS where `fork()`/`execve()` are prohibited by the iPhoneOS SDK.
+
+## [1.6.2] - 2026-12-02
+
+### Added
+- **Mobile Static Libraries (`android-lib` + `ios-lib`) (`.github/workflows/ci.yml`)**:
+  - Enabled Android (`arm64-v8a`, `x86_64`) and iOS (`arm64` device/simulator + `libaxil-tty.xcframework.zip`) static library packaging and publishing (`5517829`, `f430940`).
+- **Runtime `stele:tty_*` Capability Registration (`htdocs/axil-tty-cap.js`)**:
+  - Registered `stele:tty_*` main-thread and worker-thread capability handlers directly via `libstele`'s runtime handler hooks (`registerSteleMainHandler` / `registerSteleWorkerHandler`), decoupling terminal transport from Layer-0 `libstele` (`64d46c5`).
+
+### Fixed
+- **Tick Handler Self-Gating (`src/libaxil-tty.c`)**:
+  - Self-gated `on_axil_tick()` when a file descriptor is not present in `mux_pty_map` (`aa93853`).
+- **DOM Remount Scrollback & Detached Mount Guard (`htdocs/axil-tty-cap.js`)**:
+  - Preserved bounded session scrollback (`256` chunks / `32 KiB`) across DOM remounts via `recordScrollback()` / `replayScrollback()` and guarded against attaching to detached DOM nodes (`159fc53`).
+- **PTY Child Environment Buffer Sizing (`src/libaxil-tty.c`)**:
+  - Expanded `home`, `user`, and `shell` environment string buffers in `command_pty()` to `BUFSIZ + 16` to accommodate `HOME=`, `USER=`, and `SHELL=` prefixes without truncation (`b0e2fbc`).
+
+### Removed
+- **Redundant Browser Bridge Files (`htdocs/`)**:
+  - Removed duplicate `htdocs/axil-tty-bridge.js` and `htdocs/tty-cap.js`, consolidating on `htdocs/axil-tty-cap.js` (`50f5249`).
+
+### Changed
+- **Portable `libstele/mk` Build Modernization (`Makefile`, `Doxyfile`)**:
+  - Migrated to `include ttypt/include.mk` via Make search paths, dropped legacy `../mk` fallback, adopted `CFLAGS-LIB`/`CFLAGS-BIN`, and ported Makefiles to OpenBSD + GNU Make (`f0464b0`, `e204939`, `d65209f`, `9377eb1`, `e74fac5`, `000c3f7`).
+- **Standardized npm Metadata (`package.json`, `README.md`)**:
+  - Standardized author, `BSD-2-Clause` license, and README metadata (`aeae6ef`).
+
+## [1.6.1] - 2026-11-16
+
+### Changed
+- **Arch Linux (`pacman`) Packaging (`.github/workflows/ci.yml`)**:
+  - Added `pacman` to `publish_to` and `deps_pacman: "axil,libcorm,libxylem,libstele"` so `axil-tty` publishes across all 6 Unix OS targets (`deb`, `apk`, `rpm`, `pacman`, `brew`, `openbsd`).
+
+## [1.6.0] - 2026-11-13
+
+### Added
+- **Web HAL Bridge & TerminalController Exports (`package.json`, `htdocs/`, `types/`, `cjs/`)**:
+  - Exported standard capability bridge (`createAxilTtyBridge` under `@tty-pt/axil-tty/bridge`), standalone Web HAL capability registration modules (`htdocs/axil-tty-cap.js` and `htdocs/tty-cap.js`), and `TerminalController` under `@tty-pt/axil-tty` with SSR/Node-safe dynamic `@xterm/xterm` loading.
+  - Added CommonJS distribution wrapper in `cjs/axil-tty.js`.
+  - Added TypeScript definitions in `types/axil-tty.d.ts` and `types/bridge.d.ts`.
+  - Untracked gitignore entries to ensure `htdocs/`, `cjs/`, and `types/` are committed and tracked.
+
+### Fixed
+- **DOM Container Lifecycle & Write Buffering**:
+  - Enhanced DOM container unmount and remount lifecycle in `htdocs/axil-tty-bridge.js`.
+  - Added write buffering (`pendingWriteBuf`) during detached or pending bridge states to prevent early terminal write drops before mount.
+
+### Changed
+- Replaced legacy logging comments with stllog and cleaned dependencies.
+
 ## [1.5.0]
 
 - **Pure TTY Capability Bridge (`htdocs/axil-tty-bridge.js`)**:

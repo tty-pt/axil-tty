@@ -1,1 +1,1 @@
-CFLAGS-libaxil-tty-o := -fPIC
+CFLAGS-libaxil-tty-o += ${CFLAGS-LIB}

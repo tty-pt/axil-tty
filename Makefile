@@ -10,12 +10,14 @@ SONAME-libaxil-tty := axil-tty
 # -I../axil-tty/include in axil-nd/Makefile.
 
 LDLIBS-libaxil-tty := -laxil -lcorm -lxylem
+LDLIBS-libaxil-tty-Windows := -lstele -lws2_32
+LDFLAGS-libaxil-tty-Windows := -Wl,--export-all-symbols
 LDFLAGS-libaxil-tty-Darwin := -undefined dynamic_lookup
 
-share != find ./htdocs -type f
+share != [ -d ./htdocs ] && find ./htdocs -type f 2>/dev/null || true
 share-dir := axil
 
--include ./../mk/include.mk
+-include ttypt/include.mk
 
 CFLAGS += -g \
 	-I../axil/include \
